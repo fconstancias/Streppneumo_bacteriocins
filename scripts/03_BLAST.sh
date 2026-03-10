@@ -7,24 +7,22 @@ show_help() {
     echo "Arguments:"
     echo "  --blast_db                      Path where the BLAST database should be stored. If not found, it will be created."
     echo "  --blast_db_reference_sequences  FASTA file used to build the database if it does not exist (can be gzipped)."
-    echo "  --blast_db_type                 Type of database (-dbtype flag of makeblastdb)."
+    echo "  --blast_db_type                 Type of database (-dbtype flag of makeblastdb). e.g., 'nucl' or 'prot'"
     echo "  --blast_db_title                Title for the BLAST database (-title flag of makeblastdb)."
     echo "  --query_list                    Path to a TSV file containing a list of FASTA nucleotide or protein query files."
     echo "  --blast_search                  BLAST search program to use (blastx, blastp, or blastn)."
     echo "  --evalue                        E-value threshold for the BLAST search (-evalue flag)."
-    echo "  --outfmt                        Output format for BLAST results (-outfmt flag)."
+    echo "  --outfmt                        Output format for BLAST results (default includes qseqid, sseqid, pident, alignment length, qlen, slen, etc.)."
     echo "  --qcov_hsp_perc                 Query coverage per high-scoring segment percentage (-qcov_hsp_perc flag)."
     echo "  --num_threads                   Number of threads to use for BLAST search (-num_threads flag)."
     echo "  --output_file                   (Optional) File to save BLAST results (default: blast_results.tsv)."
-    echo
-    echo "Example:"
-    echo "  $0 --blast_db my_db --blast_db_reference_sequences ref.fasta.gz --blast_db_type prot --blast_db_title 'My Database' --query_list queries.tsv --blast_search blastx --evalue 1e-5 --outfmt \"6 qseqid sseqid pident length qlen mismatch gapopen gaps nident qstart qend sstart send evalue qcovs qcovhsp bitscore\" --qcov_hsp_perc 50 --num_threads 4 --output_file results.tsv"
     exit 0
 }
 
 # Default values
 EVALUE=1e-5
-OUTFMT=6
+#  DEFAULT: Added slen (subject length) and stitle (subject description/title)
+OUTFMT="6 qseqid sseqid pident length qlen slen mismatch gapopen gaps nident qstart qend sstart send evalue qcovs qcovhsp bitscore stitle"
 QUERY_LIST=""
 BLAST_DB=""
 BLAST_DB_REF=""
@@ -61,7 +59,8 @@ if [[ -z "$BLAST_DB" || -z "$BLAST_SEARCH" || -z "$QUERY_LIST" ]]; then
 fi
 
 # Create BLAST database if it does not exist
-if [[ ! -f "${BLAST_DB}.phr" ]]; then
+# FIX: Check for BOTH .phr (protein db) and .nhr (nucleotide db)
+if [[ ! -f "${BLAST_DB}.phr" && ! -f "${BLAST_DB}.nhr" ]]; then
     if [[ -z "$BLAST_DB_REF" || -z "$BLAST_DB_TYPE" || -z "$BLAST_DB_TITLE" ]]; then
         echo "Error: Missing required arguments to build BLAST database."
         show_help
@@ -94,9 +93,10 @@ done < "$QUERY_LIST"
 
 # If a custom outfmt is provided (i.e., not just a number), add the header line to the output file.
 if ! [[ "$OUTFMT" =~ ^[0-9]+$ ]]; then
-    echo -e "qseqid\tsseqid\tpident\tlength\tqlen\tmismatch\tgapopen\tgaps\tnident\tqstart\tqend\tsstart\tsend\tevalue\tqcovs\tqcovhsp\tbitscore" >> "$OUTPUT_FILE"
+    # Extract everything after the "6 " and replace spaces with tabs
+    DYNAMIC_HEADER=$(echo "$OUTFMT" | sed 's/^[0-9]*[ ]*//' | tr ' ' '\t')
+    echo -e "$DYNAMIC_HEADER" >> "$OUTPUT_FILE"
 fi
-
 
 # Run BLAST search for each query file after cleaning headers (replace spaces with underscores)
 for QUERY in "${QUERY_FILES[@]}"; do
@@ -104,8 +104,14 @@ for QUERY in "${QUERY_FILES[@]}"; do
     CLEAN_QUERY=$(mktemp)
     sed '/^>/ s/ /_/g' "$QUERY" > "$CLEAN_QUERY"
     
-    echo "Running $BLAST_SEARCH on cleaned query file..."
-    $BLAST_SEARCH -query "$CLEAN_QUERY" -db "$BLAST_DB" -evalue "$EVALUE" -outfmt "$OUTFMT" -qcov_hsp_perc "$QCOV_HSP_PERC" -num_threads "$NUM_THREADS" >> "$OUTPUT_FILE"
+    # Check if QCOV_HSP_PERC is provided, conditionally add the flag
+    if [[ -n "$QCOV_HSP_PERC" ]]; then
+        echo "Running $BLAST_SEARCH with qcov_hsp_perc on cleaned query file..."
+        $BLAST_SEARCH -query "$CLEAN_QUERY" -db "$BLAST_DB" -evalue "$EVALUE" -outfmt "$OUTFMT" -qcov_hsp_perc "$QCOV_HSP_PERC" -num_threads "$NUM_THREADS" >> "$OUTPUT_FILE"
+    else
+        echo "Running $BLAST_SEARCH on cleaned query file..."
+        $BLAST_SEARCH -query "$CLEAN_QUERY" -db "$BLAST_DB" -evalue "$EVALUE" -outfmt "$OUTFMT" -num_threads "$NUM_THREADS" >> "$OUTPUT_FILE"
+    fi
     
     rm "$CLEAN_QUERY"
 done
